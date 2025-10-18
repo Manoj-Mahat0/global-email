@@ -31,7 +31,7 @@ def get_secret(name: str, default=None):
 # NOTE: NO hard-coded credentials here. If you previously had a password in the file,
 # it has been removed. Supply credentials via st.secrets or environment variables.
 DEFAULT_SMTP = {
-    "host": get_secret("SMTP_HOST", "mail.edigitalindian.com"),
+    "host": get_secret("SMTP_HOST", "server.cloudsensy.in"),
     "port": int(get_secret("SMTP_PORT", 465) or 465),
     "user": get_secret("SMTP_USER", ""),         # NO default user baked in
     "password": get_secret("SMTP_PASSWORD", ""), # NO default password baked in
