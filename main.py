@@ -14,15 +14,29 @@ from email.mime.multipart import MIMEMultipart
 from typing import Dict, Any
 
 # -----------------------
-# DEFAULT SMTP CONFIG
+# Load secrets (Streamlit secrets > env vars > defaults)
 # -----------------------
+def get_secret(name: str, default=None):
+    # Streamlit secrets (if present) take precedence
+    try:
+        if name in st.secrets:
+            return st.secrets[name]
+    except Exception:
+        # st.secrets may not be set / available locally
+        pass
+    # fallback to environment
+    return os.getenv(name, default)
+
+
+# NOTE: NO hard-coded credentials here. If you previously had a password in the file,
+# it has been removed. Supply credentials via st.secrets or environment variables.
 DEFAULT_SMTP = {
-    "host": os.getenv("SMTP_HOST", "mail.edigitalindian.com"),
-    "port": int(os.getenv("SMTP_PORT", 465)),
-    "user": os.getenv("SMTP_USER", "noreply@edigitalindian.com"),
-    "password": os.getenv("SMTP_PASSWORD", "o^75;}8s1Q.(&TYI"),
-    "use_starttls": os.getenv("SMTP_USE_STARTTLS", "False").lower() in ("1", "true", "yes"),
-    "from_email": os.getenv("CONTACT_TO_EMAIL", "noreply@edigitalindian.com")
+    "host": get_secret("SMTP_HOST", "mail.edigitalindian.com"),
+    "port": int(get_secret("SMTP_PORT", 465) or 465),
+    "user": get_secret("SMTP_USER", ""),         # NO default user baked in
+    "password": get_secret("SMTP_PASSWORD", ""), # NO default password baked in
+    "use_starttls": str(get_secret("SMTP_USE_STARTTLS", "False")).lower() in ("1", "true", "yes"),
+    "from_email": get_secret("CONTACT_TO_EMAIL", "")
 }
 
 # -----------------------
@@ -88,7 +102,7 @@ def send_email_smtp(smtp_cfg, to_email, subject, plain_body=None, html_body=None
     """
     # Build multipart/alternative message
     msg = MIMEMultipart("alternative")
-    msg["From"] = smtp_cfg.get("from_email") or smtp_cfg.get("user")
+    msg["From"] = smtp_cfg.get("from_email") or smtp_cfg.get("user") or ""
     msg["To"] = to_email
     msg["Subject"] = subject or ""
 
@@ -109,6 +123,13 @@ def send_email_smtp(smtp_cfg, to_email, subject, plain_body=None, html_body=None
     password = smtp_cfg["password"]
     use_starttls = smtp_cfg.get("use_starttls", False)
 
+    # Basic validation: don't attempt to send if required creds are missing
+    if not host:
+        raise ValueError("SMTP host is not configured.")
+    if port not in (25, 465, 587) and (port < 1 or port > 65535):
+        # allow non-standard ports too but warn the user
+        pass
+
     if port == 465:
         server = smtplib.SMTP_SSL(host, port, timeout=timeout)
     else:
@@ -118,6 +139,11 @@ def send_email_smtp(smtp_cfg, to_email, subject, plain_body=None, html_body=None
 
     if user and password:
         server.login(user, password)
+    elif user and not password:
+        # If user is provided but no password, attempt login will fail - raise early
+        server.quit()
+        raise ValueError("SMTP user provided but SMTP password is missing.")
+    # If user/password both empty, sendmail may still work for unauthenticated relay
     server.sendmail(msg["From"], to_email, msg.as_string())
     server.quit()
 
@@ -128,13 +154,20 @@ st.set_page_config(page_title="Bulk Email Sender", layout="wide")
 st.title("📧 Bulk Email Sender (HTML-primary)")
 
 # Sidebar SMTP Config
-st.sidebar.header("SMTP Configuration")
-smtp_host = st.sidebar.text_input("SMTP Host", value=DEFAULT_SMTP["host"])
-smtp_port = st.sidebar.number_input("SMTP Port", value=DEFAULT_SMTP["port"])
-smtp_user = st.sidebar.text_input("SMTP User", value=DEFAULT_SMTP["user"])
-smtp_password = st.sidebar.text_input("SMTP Password", value=DEFAULT_SMTP["password"], type="password")
-smtp_use_starttls = st.sidebar.checkbox("Use STARTTLS (for ports like 587)", value=DEFAULT_SMTP["use_starttls"])
-smtp_from_email = st.sidebar.text_input("From Email", value=DEFAULT_SMTP["from_email"])
+st.sidebar.header("SMTP Configuration (do NOT store secrets in code)")
+
+# Use st.secrets/env defaults where available, but do NOT expose passwords in code
+smtp_host = st.sidebar.text_input("SMTP Host", value=DEFAULT_SMTP.get("host", ""))
+smtp_port = st.sidebar.number_input("SMTP Port", value=int(DEFAULT_SMTP.get("port", 465)))
+smtp_user = st.sidebar.text_input("SMTP User (optional)", value=DEFAULT_SMTP.get("user", ""))
+# IMPORTANT: leave password blank by default; user can paste it at runtime or set via st.secrets
+smtp_password = st.sidebar.text_input("SMTP Password (leave empty to use st.secrets or env)", value="", type="password")
+smtp_use_starttls = st.sidebar.checkbox("Use STARTTLS (for ports like 587)", value=DEFAULT_SMTP.get("use_starttls", False))
+smtp_from_email = st.sidebar.text_input("From Email (optional)", value=DEFAULT_SMTP.get("from_email", ""))
+
+# If user did not paste a password into the UI, fall back to st.secrets / env var
+if not smtp_password:
+    smtp_password = get_secret("SMTP_PASSWORD", "")
 
 smtp_cfg = {
     "host": smtp_host,
@@ -160,19 +193,16 @@ else:
     df = pd.DataFrame()
 
 email_subject = st.text_input("Subject template", value="Hello {first_name}, update from {company}")
-# Keep plain text field optional but not required. If user says they will use HTML only they can leave this blank.
 email_plain = st.text_area("Plain text template (optional)", height=120,
                           value="")
 email_html = st.text_area("HTML template (preferred)", height=260,
                           value="<p>Hi <b>{first_name} {last_name}</b>,</p><p>This is an update for <i>{company}</i>.</p>")
-
 
 if not df.empty:
     preview = df.iloc[0].to_dict()
     st.write("**To:**", preview.get("email", ""))
     st.write("**Subject preview:**", safe_format(email_subject, preview))
     st.markdown("**Plain preview:**")
-    # show plain preview: if user left it empty, generate from html
     plain_preview = safe_format(email_plain, preview) if email_plain.strip() else html_to_plain(safe_format(email_html, preview))
     st.code(plain_preview)
     st.markdown("**HTML preview:**")
@@ -186,13 +216,11 @@ col1, col2 = st.columns([1, 3])
 with col1:
     start_button = st.button("🚀 Start Sending Emails")
 
-
 log_box = st.empty()
 progress_bar = st.progress(0)
 
 if "last_results" not in st.session_state:
     st.session_state["last_results"] = []
-
 
 # Sending logic (queue + background worker)
 if start_button:
@@ -219,7 +247,6 @@ if start_button:
                     if not to_email or str(to_email).strip() == "":
                         raise ValueError("Missing email address.")
                     subject = safe_format(email_subject, r)
-                    # prefer html_body; derive plain_body if empty
                     html_body = safe_format(email_html, r)
                     plain_body = safe_format(email_plain, r) if email_plain.strip() else html_to_plain(html_body)
                     send_email_smtp(smtp_cfg, to_email, subject, plain_body, html_body)
@@ -267,4 +294,4 @@ if start_button:
         if results:
             df_logs = pd.DataFrame(results)
             csv_bytes = df_logs.to_csv(index=False).encode("utf-8")
-
+            st.download_button("Download logs CSV", csv_bytes, "email_logs.csv", "text/csv")
